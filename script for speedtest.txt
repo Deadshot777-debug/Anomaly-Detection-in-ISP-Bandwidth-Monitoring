@@ -1,0 +1,106 @@
+import speedtest
+import time
+import subprocess
+import pandas as pd
+import numpy as np
+
+# Zabbix Settings
+ZABBIX_SERVER = '127.0.0.1'  # Example: '192.168.1.100'
+ZABBIX_HOST = 'LAPTOP-J8QKQ9K3'  # This should match the host name in Zabbix
+
+SAMPLES_TO_TRACK = 25
+TEST_INTERVAL_SECONDS = 300
+
+download_history = []
+upload_history = []
+
+
+def send_to_zabbix(key, value):
+    try:
+        cmd = [
+            r"C:\Program Files\Zabbix Agent\zabbix_sender.exe" # Your Correct Path To zabbix_sender.exe",
+            '-z', ZABBIX_SERVER,
+            '-s', ZABBIX_HOST,
+            '-k', key,
+            '-o', str(value)
+        ]
+        subprocess.run(cmd, check=True, capture_output=True)
+        print(f"Sent to Zabbix: {key} = {value}")
+    except subprocess.CalledProcessError as e:
+        print(f"Zabbix send error: {e.stderr.decode()}")
+
+
+def run_speedtest():
+    s = speedtest.Speedtest()
+    s.get_best_server()
+    download = s.download() / 1_000_000
+    upload = s.upload() / 1_000_000
+    return round(download, 2), round(upload, 2)
+
+
+def is_outlier(current, history):
+    if len(history) <= 20:
+        return False
+    mean = np.mean(history)
+    median = np.median(history)
+    print(f"Avg: {mean:.2f} | Median: {median:.2f} ")
+
+    #Modified z-score
+
+    M = np.median(history)
+
+    # Calculating median absolute deviation
+    a = []
+    for i in history:
+        a.append(abs(i - M))
+
+    MAD = np.median(a)
+    x = (0.6745 * (current - M)) / MAD
+    if x < - 8:
+        return True
+    else :
+        return False
+
+
+def main():
+    while True:
+        try:
+            download, upload = run_speedtest()
+            print(f"Download: {download} Mbps | Upload: {upload} Mbps")
+
+            # Send current speed to Zabbix
+            send_to_zabbix('speedtest.download', download)
+            send_to_zabbix('speedtest.upload', upload)
+
+            # Maintain history
+            download_history.append(download)
+            upload_history.append(upload)
+
+            if len(download_history) > SAMPLES_TO_TRACK:
+                download_history.pop(0)
+                upload_history.pop(0)
+
+            # Detect abnormal drop
+            alert_msg = ""
+
+            if is_outlier(download, download_history[:-1]):
+                alert_msg += f"Download drop: {download} Mbps (Avg ~ {np.mean(download_history[:-1]):.2f}) "
+
+            if is_outlier(upload, upload_history[:-1]):
+                alert_msg += f"Upload drop: {upload} Mbps (Avg ~ {np.mean(upload_history[:-1]):.2f}) "
+
+            if alert_msg:
+                print(alert_msg)
+                send_to_zabbix('speedtest.alert', alert_msg)
+            else:
+                # Clear any previous alert
+                send_to_zabbix('speedtest.alert', "")
+
+        except Exception as e:
+            print(f"Error running speedtest: {e}")
+
+        time.sleep(TEST_INTERVAL_SECONDS)
+
+
+if __name__ == "__main__":
+    main()
